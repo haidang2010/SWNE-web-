@@ -3029,9 +3029,9 @@
   </div>
 </div>
 
-<!-- ================= STYLE QUICK BAR (Auth Demo Controls Hidden in Production) ================= -->
-<div class="mockup-bar">
-  <span id="mockupAuthGroup" style="display:none;align-items:center;gap:6px 9px;flex-wrap:wrap">
+<!-- ================= MOCKUP TEST BAR (Hidden in Production; add ?demo=1 to view) ================= -->
+<div class="mockup-bar" id="mockupBar" style="display:none">
+  <span id="mockupAuthGroup" style="display:inline-flex;align-items:center;gap:6px 9px;flex-wrap:wrap">
     <span style="color:#FFF;font-weight:700">QUYỀN:</span>
     <button class="mk-btn active" data-set-auth="guest">Khách A</button>
     <button class="mk-btn"        data-set-auth="guestB">Khách B</button>
@@ -3043,7 +3043,7 @@
   <button class="mk-btn" id="testBrutalBtn">✨ Bung lụa</button>
   <span class="mk-spacer"></span>
   <button class="mk-btn" id="replayLoader" data-tip="Xem lại hoạt ảnh mở đầu" style="display:inline-flex;align-items:center;gap:5px"><svg class="ico-svg ico-replay" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>Loading</span></button>
-  <button class="mk-btn" id="toggleOffline" data-tip="Mô phỏng trạng thái mất mạng" style="display:none">⚡ Offline</button>
+  <button class="mk-btn" id="toggleOffline" data-tip="Mô phỏng trạng thái mất mạng">⚡ Offline</button>
 </div>
 
 <!-- ================= FLOATBUTTON.GROUP (BOTTOM-RIGHT) + THEME TOGGLE (BOTTOM-LEFT) ================= -->
@@ -7045,9 +7045,8 @@
   }
   const IS_DEMO_BAR = new URLSearchParams(location.search).get("demo") === "1";
   if (IS_DEMO_BAR) {
-    const mag = document.getElementById("mockupAuthGroup"), toff = document.getElementById("toggleOffline");
-    if (mag) mag.style.display = "inline-flex";
-    if (toff) toff.style.display = "inline-flex";
+    const mb = document.getElementById("mockupBar");
+    if (mb) mb.style.display = "flex";
   }
   document.querySelectorAll("[data-set-auth]").forEach(b => b.onclick = () => {
     const targetRole = b.dataset.setAuth;
