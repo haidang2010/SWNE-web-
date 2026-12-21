@@ -3574,6 +3574,7 @@
     authRole === "admin" &&
     !!sbSession?.user?.email &&
     sbSession.user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const isUuid = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || ""));
 
   function noteSbError(err, silent = true) {
     if (!err) return;
@@ -3664,47 +3665,46 @@
     }
   }
 
-  /* Map flexible Supabase `projects` row -> local UI item */
+  /* Map exact Supabase `projects` row -> local UI item */
   function mapDbProjectToWork(row) {
-    const mediaUrl = row.media_url || row.media || "";
+    const mediaUrl = row.video_url || row.cover_url || "";
     let mediaObj = null;
     if (mediaUrl) {
       mediaObj = parseExternalMedia(mediaUrl) || {
         source: "url",
         url: mediaUrl,
-        kind: row.media_type || (/youtube|vimeo/i.test(mediaUrl) ? "video" : "image"),
-        label: "MEDIA"
+        thumbUrl: row.cover_url || "",
+        kind: row.video_url && !row.cover_url ? "video" : "image",
+        label: row.video_url ? "VIDEO" : "MEDIA"
       };
     }
     return {
       id: String(row.id),
-      cat: row.category || row.cat || "video",
-      st: row.status || row.st || "PUBLISHED",
-      color: row.color || "#F04E23",
+      cat: row.category || "video",
+      st: row.status || "PUBLISHED",
+      color: "#F04E23",
       title: row.title || "Untitled",
-      sub: row.description || row.sub || row.brief || "SWNE Archive",
-      r: row.aspect_ratio || row.ratio || row.r || "16:9",
+      sub: row.description || "SWNE Archive",
+      r: "16:9",
       media: mediaUrl,
       mediaObj,
       show_in_work: row.show_in_work !== false
     };
   }
   function mapDbProjectToProd(row) {
-    const mediaUrl = row.media_url || "";
-    const attachments = Array.isArray(row.attachments) ? row.attachments : (
-      mediaUrl ? [{ id: "att_" + row.id, source: "url", url: mediaUrl, name: row.title || "Media", label: "MEDIA", kind: row.media_type || "image" }] : []
-    );
+    const mediaUrl = row.cover_url || row.video_url || "";
+    const attachments = mediaUrl ? [{ id: "att_" + row.id, source: "url", url: mediaUrl, name: row.title || "Media", label: "MEDIA", kind: row.video_url ? "video" : "image" }] : [];
     return {
       id: String(row.id),
-      st: row.status || row.st || "IN PRODUCTION",
+      st: row.status || "IN PRODUCTION",
       title: row.title || "Production",
-      mode: row.mode || "ON-SET + REMOTE POST",
-      deadline: row.deadline || "TBD",
-      brief: row.brief || row.description || "",
-      members: Array.isArray(row.members) ? row.members : [{ id: "admin", name: "RUSH", role: "Admin" }],
+      mode: "ON-SET + REMOTE POST",
+      deadline: "TBD",
+      brief: row.description || "",
+      members: [{ id: "admin", name: "RUSH", role: "Admin" }],
       attachments,
-      pinnedId: row.pinned_id || null,
-      messages: Array.isArray(row.messages) ? row.messages : [],
+      pinnedId: null,
+      messages: [],
       show_in_work: !!row.show_in_work
     };
   }
@@ -3717,7 +3717,7 @@
       if (!Array.isArray(data) || !data.length) return;
       const nextWork = [], nextProds = [], nextLinked = [];
       data.forEach(row => {
-        const isProd = row.kind === "production" || row.section === "production" || row.type === "production" || String(row.id).startsWith("CALL-");
+        const isProd = String(row.category || "").toLowerCase() === "production";
         if (isProd) {
           nextProds.push(mapDbProjectToProd(row));
           if (row.show_in_work) nextLinked.push(String(row.id));
@@ -3739,30 +3739,27 @@
   async function sbUpsertProject(item, kind = "work", extra = {}) {
     if (!sb || !isAdminAuth()) return;
     try {
+      const mediaUrl = item.mediaObj?.url || item.media || "";
+      const isVid = item.mediaObj?.kind === "video" || /youtube|vimeo|\.mp4|\.webm/i.test(mediaUrl);
+      const validId = isUuid(item.id) ? item.id : (crypto.randomUUID ? crypto.randomUUID() : undefined);
+      if (validId && item.id !== validId) item.dbId = validId;
       const payload = {
-        id: item.id,
+        ...(validId ? { id: validId } : {}),
         title: item.title,
-        status: item.st,
-        kind,
+        category: kind === "production" ? "production" : (item.cat || "video"),
         description: kind === "work" ? (item.sub || "") : (item.brief || ""),
-        category: item.cat || (kind === "production" ? "production" : "video"),
-        color: item.color || "#F04E23",
-        aspect_ratio: item.r || "16:9",
-        media_url: item.mediaObj?.url || item.media || "",
-        media_type: item.mediaObj?.kind || "image",
-        show_in_work: kind === "work" ? true : !!extra.show_in_work,
-        mode: item.mode || undefined,
-        deadline: item.deadline || undefined,
-        brief: item.brief || undefined
+        cover_url: !isVid ? mediaUrl : (item.mediaObj?.thumbUrl || ""),
+        video_url: isVid ? mediaUrl : "",
+        status: item.st || "PUBLISHED",
+        show_in_work: kind === "work" ? true : !!extra.show_in_work
       };
-      Object.keys(payload).forEach(k => payload[k] === undefined && delete payload[k]);
       const { error } = await sb.from("projects").upsert(payload, { onConflict: "id" });
       if (error) noteSbError(error, false);
     } catch (err) { noteSbError(err, true); }
   }
 
   async function sbSetShowInWork(prodId, flag) {
-    if (!sb || !isAdminAuth()) return;
+    if (!sb || !isAdminAuth() || !isUuid(prodId)) return;
     try {
       const { error } = await sb.from("projects").update({ show_in_work: !!flag }).eq("id", prodId);
       if (error) noteSbError(error, true);
@@ -3770,7 +3767,7 @@
   }
 
   async function sbDeleteProject(id) {
-    if (!sb || !isAdminAuth()) return;
+    if (!sb || !isAdminAuth() || !isUuid(id)) return;
     try {
       const { error } = await sb.from("projects").delete().eq("id", id);
       if (error) noteSbError(error, true);
@@ -3791,8 +3788,8 @@
           const pid = c.project_id || "f1";
           const post = FEED_POSTS.find(p => p.id === pid);
           if (!post) return;
-          const body = c.content || c.body || c.text || "";
-          const author = c.author_name || c.author || "Thành viên";
+          const body = c.content || "";
+          const author = c.author_name || "Thành viên";
           if (!body || post.comments.some(x => x.id === c.id || (x.author === author && x.text === body))) return;
           post.comments.push({ id: c.id, author, init: String(author)[0] || "S", text: body });
         });
@@ -3801,7 +3798,7 @@
         const grouped = {};
         rxns.forEach(r => {
           const pid = r.project_id || "f1";
-          const key = r.reaction || r.emoji || r.kind || "heart";
+          const key = r.emoji || "heart";
           grouped[pid] = grouped[pid] || {};
           grouped[pid][key] = (grouped[pid][key] || 0) + (Number(r.count) || 1);
         });
@@ -3822,25 +3819,31 @@
       ]);
       if (ae) noteSbError(ae, true);
       if (be) noteSbError(be, true);
-      if (Array.isArray(apps)) {
-        pendingCrew = apps.map(a => ({
+      if (Array.isArray(apps) && apps.length) {
+        const mapped = apps.map(a => ({
           id: a.id || "app_" + Math.random().toString(36).slice(2, 7),
-          name: a.name || a.full_name || "Ứng viên",
-          contact: a.contact || a.email || "",
-          roles: Array.isArray(a.roles) ? a.roles : (a.role ? [a.role] : []),
-          link: a.portfolio_url || a.link || "",
-          note: a.note || a.taste || ""
+          name: a.full_name || a.name || "Ứng viên",
+          contact: a.contact || "",
+          roles: String(a.role || "").split(",").map(s => s.trim()).filter(Boolean),
+          link: a.portfolio_url || "",
+          note: a.note || "",
+          _synced: true
         }));
+        const localOnly = pendingCrew.filter(x => !x._synced && !mapped.some(m => m.name === x.name && m.contact === x.contact));
+        pendingCrew = [...localOnly, ...mapped];
       }
-      if (Array.isArray(bks)) {
-        pendingBookings = bks.map(b => ({
+      if (Array.isArray(bks) && bks.length) {
+        const mappedB = bks.map(b => ({
           id: b.id || "bk_" + Math.random().toString(36).slice(2, 7),
-          client: b.client || b.name || "Khách hàng",
+          client: b.client_name || b.client || "Khách hàng",
           contact: b.contact || "",
-          type: b.type || b.project_type || "Dự án",
+          type: b.budget ? `Ngân sách: ${b.budget}` : "Booking",
           budget: b.budget || "",
-          brief: b.brief || b.message || ""
+          brief: b.details || "",
+          _synced: true
         }));
+        const localOnlyB = pendingBookings.filter(x => !x._synced && !mappedB.some(m => m.client === x.client && m.contact === x.contact));
+        pendingBookings = [...localOnlyB, ...mappedB];
       }
       renderNav();
       renderPending();
@@ -3872,21 +3875,20 @@
 
   async function sbSendMessage(roomId, text, msgObj) {
     if (!sb) return;
-    const payload = {
-      id: msgObj.id,
+    const dbPayload = {
       room_id: roomId,
-      sender_id: ME.id || "guest",
       sender_name: ME.name || "SWNE",
       content: text,
-      time: msgObj.time || formatNowTime()
+      media_url: ""
     };
+    const bcPayload = { ...dbPayload, id: msgObj.id, sender_id: ME.id || "guest", time: msgObj.time || formatNowTime() };
     try {
-      const { error } = await sb.from("messages").insert(payload);
+      const { error } = await sb.from("messages").insert(dbPayload);
       if (error) noteSbError(error, true);
     } catch (err) { noteSbError(err, true); }
     try {
       if (sbChatChannel) {
-        sbChatChannel.send({ type: "broadcast", event: "chat_msg", payload });
+        sbChatChannel.send({ type: "broadcast", event: "chat_msg", payload: bcPayload });
       }
     } catch {}
   }
@@ -4416,6 +4418,9 @@
   function persistApplyQueue() {
     try { localStorage.setItem("swne_apply_v3", JSON.stringify(pendingCrew)); } catch {}
   }
+  function persistBookingQueue() {
+    try { localStorage.setItem("swne_booking_v1", JSON.stringify(pendingBookings)); } catch {}
+  }
   function syncNotifBadge() {
     const b = document.getElementById("notifCount");
     if (b) setSlidingNumber(b, notifications.length);
@@ -4448,6 +4453,11 @@
       if (rawA) {
         const parsedA = JSON.parse(rawA);
         if (Array.isArray(parsedA)) pendingCrew = parsedA;
+      }
+      const rawB = localStorage.getItem("swne_booking_v1");
+      if (rawB) {
+        const parsedB = JSON.parse(rawB);
+        if (Array.isArray(parsedB)) pendingBookings = parsedB;
       }
     } catch {}
     syncNotifBadge();
@@ -6020,9 +6030,9 @@
         renderFeed();
         const target = m.querySelector(`.react-btn[data-pid="${post.id}"][data-rk="${k}"]`);
         if (target) target.classList.add("burst");
-        if (sb && added) {
+        if (sb && added && isUuid(post.id)) {
           try {
-            const { error } = await sb.from("reactions").insert({ project_id: post.id, reaction: k, user_id: ME.id || "guest" });
+            const { error } = await sb.from("reactions").insert({ project_id: post.id, emoji: k, count: 1 });
             if (error) noteSbError(error, true);
           } catch (err) { noteSbError(err, true); }
         }
@@ -6034,7 +6044,7 @@
         const cObj = { id: "c_" + Date.now(), author: ME.name, init: ME.initials, text };
         post.comments.push(cObj);
         renderFeed();
-        if (sb) {
+        if (sb && isUuid(post.id)) {
           try {
             const { error } = await sb.from("comments").insert({ project_id: post.id, author_name: ME.name || "Thành viên", content: text });
             if (error) noteSbError(error, true);
@@ -6574,14 +6584,15 @@
         if (sb) {
           try {
             const { error } = await sb.from("applications").insert({
-              name: entry.name,
+              full_name: entry.name,
               contact: entry.contact,
-              roles: entry.roles,
+              role: entry.roles.join(", "),
               portfolio_url: entry.link,
               note: entry.note,
               status: "pending"
             });
-            if (!error) syncedOk = true; else noteSbError(error, true);
+            if (!error) { syncedOk = true; entry._synced = true; persistApplyQueue(); }
+            else noteSbError(error, true);
           } catch (err) { noteSbError(err, true); }
         }
         renderNav(); renderPending();
@@ -6618,18 +6629,19 @@
           brief: String(fd.get("brief") || "").trim()
         };
         pendingBookings.unshift(entry);
+        persistBookingQueue();
         let syncedOk = false;
         if (sb) {
           try {
             const { error } = await sb.from("bookings").insert({
-              client: entry.client,
+              client_name: entry.client,
               contact: entry.contact,
-              type: entry.type,
               budget: entry.budget,
-              brief: entry.brief,
+              details: `[${entry.type}] ${entry.brief}`,
               status: "pending"
             });
-            if (!error) syncedOk = true; else noteSbError(error, true);
+            if (!error) { syncedOk = true; entry._synced = true; persistBookingQueue(); }
+            else noteSbError(error, true);
           } catch (err) { noteSbError(err, true); }
         }
         renderNav(); renderPending();
