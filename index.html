@@ -3019,7 +3019,7 @@
   <div class="loader-status morph-text" id="loaderStatus">MỞ NẮP BUỒNG PHIM...</div>
 </div>
 
-<!-- ================= OFFLINE ================= -->
+<!-- ================= OFFLINE (Real navigator.onLine listener) ================= -->
 <div class="offline-screen" id="offlineScreen">
   <div style="display:grid;gap:14px;justify-items:center">
     <svg class="sad-face" width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="32" cy="32" r="26"/><circle cx="23" cy="26" r="2" fill="currentColor"/><circle cx="41" cy="26" r="2" fill="currentColor"/><path d="M21 44 C26 37, 38 37, 43 44"/></svg>
@@ -3027,23 +3027,6 @@
     <p style="font-size:13px;color:var(--muted)">Kiểm tra lại Wi-Fi / 4G rồi mình quay lại dựng tiếp nhé.</p>
     <button class="btn-solid" id="retryOnline"><span>Thử kết nối lại</span></button>
   </div>
-</div>
-
-<!-- ================= MOCKUP TEST BAR (Hidden in Production; add ?demo=1 to view) ================= -->
-<div class="mockup-bar" id="mockupBar" style="display:none">
-  <span id="mockupAuthGroup" style="display:inline-flex;align-items:center;gap:6px 9px;flex-wrap:wrap">
-    <span style="color:#FFF;font-weight:700">QUYỀN:</span>
-    <button class="mk-btn active" data-set-auth="guest">Khách A</button>
-    <button class="mk-btn"        data-set-auth="guestB">Khách B</button>
-    <button class="mk-btn"        data-set-auth="member">Đã duyệt</button>
-    <button class="mk-btn"        data-set-auth="admin">Admin</button>
-    <span style="opacity:.35">|</span>
-  </span>
-  <button class="mk-btn" id="testRetroBtn">Retro</button>
-  <button class="mk-btn" id="testBrutalBtn">✨ Bung lụa</button>
-  <span class="mk-spacer"></span>
-  <button class="mk-btn" id="replayLoader" data-tip="Xem lại hoạt ảnh mở đầu" style="display:inline-flex;align-items:center;gap:5px"><svg class="ico-svg ico-replay" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>Loading</span></button>
-  <button class="mk-btn" id="toggleOffline" data-tip="Mô phỏng trạng thái mất mạng">⚡ Offline</button>
 </div>
 
 <!-- ================= FLOATBUTTON.GROUP (BOTTOM-RIGHT) + THEME TOGGLE (BOTTOM-LEFT) ================= -->
@@ -3571,9 +3554,10 @@
   let sbNeedsGrants = false;
   let sbChatChannel = null;
   const isAdminAuth = () =>
-    authRole === "admin" &&
     !!sbSession?.user?.email &&
     sbSession.user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const isMemberAuth = () =>
+    !isAdminAuth() && !!sbSession?.user?.id;
   const isUuid = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || ""));
 
   function noteSbError(err, silent = true) {
@@ -3813,37 +3797,53 @@
   async function sbLoadAdminInbox() {
     if (!sb || !isAdminAuth()) return;
     try {
-      const [{ data: apps, error: ae }, { data: bks, error: be }] = await Promise.all([
+      const [{ data: apps, error: ae }, { data: bks, error: be }, { data: supMsgs, error: se }] = await Promise.all([
         sb.from("applications").select("*").order("created_at", { ascending: false }),
-        sb.from("bookings").select("*").order("created_at", { ascending: false })
+        sb.from("bookings").select("*").order("created_at", { ascending: false }),
+        sb.from("messages").select("*").like("room_id", "support:%").order("created_at", { ascending: true })
       ]);
       if (ae) noteSbError(ae, true);
       if (be) noteSbError(be, true);
-      if (Array.isArray(apps) && apps.length) {
-        const mapped = apps.map(a => ({
-          id: a.id || "app_" + Math.random().toString(36).slice(2, 7),
+      if (se) noteSbError(se, true);
+      if (Array.isArray(apps)) {
+        pendingCrew = apps.map(a => ({
+          id: a.id,
           name: a.full_name || a.name || "Ứng viên",
           contact: a.contact || "",
           roles: String(a.role || "").split(",").map(s => s.trim()).filter(Boolean),
           link: a.portfolio_url || "",
           note: a.note || "",
+          status: a.status || "pending",
+          createdAt: a.created_at || "",
           _synced: true
         }));
-        const localOnly = pendingCrew.filter(x => !x._synced && !mapped.some(m => m.name === x.name && m.contact === x.contact));
-        pendingCrew = [...localOnly, ...mapped];
+        persistApplyQueue();
       }
-      if (Array.isArray(bks) && bks.length) {
-        const mappedB = bks.map(b => ({
-          id: b.id || "bk_" + Math.random().toString(36).slice(2, 7),
+      if (Array.isArray(bks)) {
+        pendingBookings = bks.map(b => ({
+          id: b.id,
           client: b.client_name || b.client || "Khách hàng",
           contact: b.contact || "",
           type: b.budget ? `Ngân sách: ${b.budget}` : "Booking",
           budget: b.budget || "",
           brief: b.details || "",
+          status: b.status || "pending",
+          createdAt: b.created_at || "",
           _synced: true
         }));
-        const localOnlyB = pendingBookings.filter(x => !x._synced && !mappedB.some(m => m.client === x.client && m.contact === x.contact));
-        pendingBookings = [...localOnlyB, ...mappedB];
+        persistBookingQueue();
+      }
+      if (Array.isArray(supMsgs) && supMsgs.length) {
+        const grouped = new Map();
+        supMsgs.forEach(m => {
+          const rid = m.room_id || "support:guest";
+          if (!grouped.has(rid)) grouped.set(rid, { id: rid, user: m.sender_name && !m.sender_name.startsWith("RUSH") ? m.sender_name : rid.replace("support:", "Khách #"), messages: [] });
+          const tk = grouped.get(rid);
+          const isAdm = String(m.sender_name || "").startsWith("RUSH");
+          if (!isAdm && m.sender_name) tk.user = m.sender_name;
+          tk.messages.push({ id: m.id, from: isAdm ? "admin" : "user", text: m.content || "", time: m.created_at ? new Date(m.created_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : formatNowTime() });
+        });
+        supportTickets = [...grouped.values()];
       }
       renderNav();
       renderPending();
@@ -3851,22 +3851,35 @@
   }
 
   function appendIncomingRealtimeMsg(msg) {
-    if (!msg || !msg.id) return;
-    const room = msg.room_id || msg.channel || PRODUCTIONS[0]?.id || "CALL-01";
+    if (!msg) return;
+    const msgId = msg.id || ("rt_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
+    const room = msg.room_id || msg.channel || PRODUCTIONS[0]?.id || "";
     const author = msg.sender_name || msg.author || "SWNE";
     const text = msg.content || msg.text || "";
+    const timeStr = msg.time || (msg.created_at ? new Date(msg.created_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : formatNowTime());
+    if (room.startsWith("support:")) {
+      let tk = supportTickets.find(t => t.id === room);
+      if (!tk) { tk = { id: room, user: author.startsWith("RUSH") ? room.replace("support:", "Khách #") : author, messages: [] }; supportTickets.unshift(tk); }
+      const from = author.startsWith("RUSH") ? "admin" : "user";
+      if (!tk.messages.some(m => (m.id && m.id === msgId) || (m.text === text && m.from === from))) {
+        tk.messages.push({ id: msgId, from, text, time: timeStr });
+        if (activeDrawerKind === "support") openSupportDrawer();
+        if (isAdminAuth()) { renderNav(); renderPending(); }
+      }
+      return;
+    }
     const prod = PRODUCTIONS.find(p => p.id === room);
     if (prod) {
-      if (!prod.messages.some(m => m.id === msg.id)) {
-        prod.messages.push({ id: msg.id, authorId: msg.sender_id || "ext", author, time: msg.time || formatNowTime(), text });
+      if (!prod.messages.some(m => m.id === msgId)) {
+        prod.messages.push({ id: msgId, authorId: msg.sender_id || "ext", author, time: timeStr, text });
         persistProductions();
         if (document.getElementById("chatPopup").classList.contains("open") && activeRoomId === prod.id) renderChatPopup();
       }
     } else if (!isGuest() && room.startsWith("dm:")) {
       const peerId = msg.sender_id && msg.sender_id !== ME.id ? msg.sender_id : room.replace("dm:", "");
       dmStore[peerId] = dmStore[peerId] || [];
-      if (!dmStore[peerId].some(m => m.id === msg.id)) {
-        dmStore[peerId].push({ id: msg.id, authorId: msg.sender_id || peerId, author, toId: ME.id, time: msg.time || formatNowTime(), type: "text", text });
+      if (!dmStore[peerId].some(m => m.id === msgId)) {
+        dmStore[peerId].push({ id: msgId, authorId: msg.sender_id || peerId, author, toId: ME.id, time: timeStr, type: "text", text });
         persistDmForCurrentAccount();
         if (activeDmPeerId === peerId && document.getElementById("dmPopup").classList.contains("open")) renderDmPopup();
       }
@@ -4043,11 +4056,7 @@
 
 
 
-  /* ---------------- STATE (STRICTLY NO AUTO-LOGIN) ---------------- */
-  const ACCOUNTS = {
-    "member@swne.vn": { pass: "123456", role: "member", id: "me", name: "Minh Khôi", initials: "MK", jobTitle: "Video Editor" },
-    "admin@swne.vn":  { pass: "123456", role: "admin",  id: "admin", name: "RUSH", initials: "R", jobTitle: "Admin" }
-  };
+  /* ---------------- STATE (STRICTLY SUPABASE SESSION AUTH — ZERO F12 / LOCAL BYPASS) ---------------- */
   const savedAvatars = { me: "", admin: "" };
   const ME = { id: "", name: "", initials: "", role: "", email: "", avatar: "" };
   const USER_AVATARS = { u1: { init: "LA", bg: "#3B82F6" }, u2: { init: "HN", bg: "#F5A623" }, u3: { init: "GH", bg: "#36C98F" }, me: { init: "MK", bg: "#3B82F6" }, admin: { init: "R", bg: "#F04E23" } };
@@ -4487,15 +4496,25 @@
     }
   ];
 
-  let supportTickets = [
-    { id: "guest",  user: "Khách A", messages: [{ from: "user", text: "Mình chưa có showreel thì có apply được không?", time: "10:12" }, { from: "admin", text: "Được bạn nhé! Link showreel không bắt buộc.", time: "10:18" }] },
-    { id: "guestB", user: "Khách B", messages: [{ from: "user", text: "Câu hỏi riêng của Khách B: team nhận quay MV ở Đà Lạt không?", time: "11:05" }] }
-  ];
-  const isGuest = () => authRole === "guest" || authRole === "guestB";
-  const currentSessionId = () => authRole === "guestB" ? "guestB" : authRole === "guest" ? "guest" : "member_" + ME.id;
+  let supportTickets = [];
+  const isGuest = () => !isAdminAuth() && !isMemberAuth();
+  function currentSessionId() {
+    if (isAdminAuth()) return "support:admin";
+    if (isMemberAuth()) return "support:" + String(sbSession.user.id).slice(0, 12);
+    try {
+      let sid = sessionStorage.getItem("swne_sup_sid_v1");
+      if (!sid) {
+        sid = "support:" + Math.random().toString(36).slice(2, 10);
+        sessionStorage.setItem("swne_sup_sid_v1", sid);
+      }
+      return sid;
+    } catch {
+      return "support:guest";
+    }
+  }
 
-  let pendingCrew = [{ id: "p1", name: "Tuấn Kiệt", contact: "kiet@gmail.com · 0901xxx234", roles: ["Video Editor"], link: "", note: "Muốn làm phim ngắn đêm Sài Gòn." }];
-  let pendingBookings = [{ id: "b1", client: "Tâm Nguyễn", contact: "tam@music.vn", type: "Music Video (MV)", budget: "15–25 triệu", brief: "MV ballad tối giản 4 phút." }];
+  let pendingCrew = [];
+  let pendingBookings = [];
   let notifications = [{ id: "n0", title: "Chào mừng tới SWNE", text: "Chào RUSH! Hệ thống thông báo toàn trang đã sẵn sàng.", time: "Bây giờ", tag: "THÔNG BÁO", level: "normal", author: "SWNE" }];
   let notifOptIn = false;
   try { notifOptIn = localStorage.getItem("swne_notif_optin_v1") === "1"; } catch {}
@@ -4546,7 +4565,7 @@
     return false;
   }
   function sendAdminBroadcast(title, text, level = "normal") {
-    if (authRole !== "admin") return toast("Chỉ Admin mới có quyền gửi thông báo toàn hệ thống.");
+    if (!isAdminAuth()) return toast("Chỉ Admin mới có quyền gửi thông báo toàn hệ thống.");
     const cleanTitle = String(title || "").trim();
     const cleanText = String(text || "").trim();
     if (!cleanTitle || !cleanText) return toast("Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.");
@@ -4580,7 +4599,7 @@
         <div style="min-width:0;flex:1"><b style="font-size:12px">Thông báo Web / Windows</b><div style="font-size:10.5px;color:var(--card-muted)">${esc(permHint)}</div></div>
         ${permState !== "unsupported" ? `<button type="button" class="${isOn ? "btn-mini" : "btn-solid"}" id="toggleWebNotifBtn" style="padding:6px 12px"><span>${isOn ? "Đang bật" : "Bật ngay"}</span></button>` : ""}
       </div>
-      ${authRole === "admin" ? `<button type="button" class="btn-outline" id="openBroadcastFromNotif" style="width:100%;justify-content:center">📢 Gửi thông báo toàn hệ thống (Admin)</button>` : ""}
+      ${isAdminAuth() ? `<button type="button" class="btn-outline" id="openBroadcastFromNotif" style="width:100%;justify-content:center">📢 Gửi thông báo toàn hệ thống (Admin)</button>` : ""}
       <div style="display:grid;gap:9px">
         ${notifications.length ? notifications.map(n => `
           <div class="notif-card ${n.level === "urgent" ? "is-urgent" : ""}">
@@ -4627,12 +4646,7 @@
     }
   }
 
-  /* SHA-256 hash of Admin test PIN (no plaintext PIN stored!) */
-  const ADMIN_PIN_SHA256 = "7c2523c985881fb2c2b4cfbe917eb12c4c4b61e898ad4e7160cfca487ca3c4f3";
-  async function sha256Hex(str) {
-    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
-  }
+  /* Preloader replay button lives safely inside Settings Drawer */
 
   /* ---------------- PRELOADER: 3D RANGEFINDER REMASTER (6 beats · ~3.6s · spring easing + shutter & flash) ---------------- */
   const LOADER_DURATION = 3600;
@@ -4920,7 +4934,6 @@
     }
     loaderRaf = requestAnimationFrame(tick);
   }
-  document.getElementById("replayLoader").onclick = runLoader;
 
   /* ---------------- HERO RETICLE PARALLAX (Restored v4!) ---------------- */
   if (CAN_HOVER && !REDUCE_MOTION) {
@@ -5123,8 +5136,8 @@
       { id: "productions", label: "Productions" },
       { id: "feed", label: "Feed" }
     ];
-    if (isAdminAuth()) items.push({ id: "members", label: "Members" });
-    if (!isAdminAuth()) items.push({ id: "apply", label: "Apply" });
+    if (!isGuest()) items.push({ id: "members", label: "Members" });
+    if (isGuest()) items.push({ id: "apply", label: "Apply" });
     items.push({ id: "booking", label: "Booking" });
     items.push({ id: "about", label: "About" });
     if (isAdminAuth()) items.push({ id: "pending", label: "Pending", badge: totalPending });
@@ -5132,8 +5145,8 @@
       items.map(i => `<button class="nav-tab" data-go="${i.id}" data-tip="${NAV_TIPS[i.id] || i.label}">${NAV_ICONS[i.id]}<span>${i.label}</span>${i.badge?`<span class="nav-badge">${i.badge}</span>`:""}</button>`).join("");
     nav.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go));
     const memSec = document.getElementById("home-members");
-    if (memSec) memSec.style.display = isAdminAuth() ? "" : "none";
-    document.getElementById("home-apply").style.display = !isAdminAuth() ? "" : "none";
+    if (memSec) memSec.style.display = !isGuest() ? "" : "none";
+    document.getElementById("home-apply").style.display = isGuest() ? "" : "none";
     document.querySelectorAll(".add-work-btn, .add-prod-btn, .link-prod-btn").forEach(b => b.style.display = isAdminAuth() ? "inline-flex" : "none");
     if (currentView === "home" && !items.some(i => i.id === spyActiveKey)) spyActiveKey = "home";
     syncHeaderHeightVar();
@@ -5165,8 +5178,8 @@
     el.scrollIntoView({ behavior: REDUCE_MOTION ? "instant" : "smooth", block: "start" });
   }
   function go(v) {
-    if (v === "members" && !isAdminAuth()) { toast("Vui lòng đăng nhập Admin để xem mục Members nội bộ!"); return renderAccountDrawer(); }
-    if (v === "apply" && isAdminAuth()) v = "productions";
+    if (v === "members" && isGuest()) { toast("Vui lòng đăng nhập để xem mục Members nội bộ!"); return renderAccountDrawer(); }
+    if (v === "apply" && !isGuest()) v = "productions";
     if (v === "pending" && !isAdminAuth()) v = "home";
     if (HOME_SECTION_MAP[v]) {
       const wasHome = currentView === "home";
@@ -5526,9 +5539,8 @@
   };
 
   function openWorkFormDrawer(editId = null) {
-    if (isGuest()) return renderAccountDrawer();
+    if (!isAdminAuth()) return toast("Chỉ Admin mới có quyền thêm hoặc sửa tác phẩm.");
     const editing = editId ? PROJECTS.find(x => x.id === editId) : null;
-    if (editing && authRole !== "admin") return toast("Chỉ Admin mới có quyền sửa tác phẩm.");
     let mode = editing && editing.mediaObj && editing.mediaObj.source === "url" ? "url" : "file";
     let pickedFile = null;
     let removeOldMedia = false;
@@ -6461,21 +6473,59 @@
   document.getElementById("dmSendRecBtn").onclick = () => stopVoiceRecording(true);
   document.getElementById("dmCancelRecBtn").onclick = () => stopVoiceRecording(false);
   /* ---------------- FLOATBUTTON.GROUP: CHAT LAUNCHER, SPEED DIAL, GREETING & BACK-TO-TOP ---------------- */
-  function openSupportDrawer() {
+  async function openSupportDrawer() {
     const sid = currentSessionId();
     let tk = supportTickets.find(t => t.id === sid);
-    if (!tk) { tk = { id: sid, user: authRole==="guestB"?"Khách B":isGuest()?"Khách A":ME.name, messages: [] }; supportTickets.push(tk); }
+    if (!tk) {
+      tk = { id: sid, user: isGuest() ? "Khách SWNE" : (ME.name || "Thành viên"), messages: [] };
+      supportTickets.push(tk);
+    }
+    if (sb) {
+      try {
+        const { data, error } = await sb.from("messages").select("*").eq("room_id", sid).order("created_at", { ascending: true });
+        if (!error && Array.isArray(data) && data.length) {
+          tk.messages = data.map(m => ({
+            id: m.id,
+            from: String(m.sender_name || "").startsWith("RUSH") ? "admin" : "user",
+            text: m.content || "",
+            time: m.created_at ? new Date(m.created_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : formatNowTime()
+          }));
+        }
+      } catch (err) { noteSbError(err, true); }
+    }
     openDrawer(`HỖ TRỢ RIÊNG · ${tk.user.toUpperCase()}`, `
       <p style="font-size:12px;color:var(--card-muted)">Chỉ <b>bạn và Admin (RUSH)</b> xem được hội thoại này. SWNE thường phản hồi sau vài phút.</p>
-      <div style="display:grid;gap:8px;max-height:360px;overflow-y:auto">
+      <div style="display:grid;gap:8px;max-height:360px;overflow-y:auto" id="supMsgList">
         ${tk.messages.length ? tk.messages.map(m => `<div style="padding:10px 13px;border-radius:14px;background:${m.from==='admin'?'var(--accent-soft)':'var(--surface-2)'};font-size:12.5px"><b>${m.from==='admin'?'RUSH (Admin)':'Bạn'}:</b> ${esc(m.text)}</div>`).join("") : `<div style="font-family:var(--font-mono);font-size:10.5px;color:var(--card-dim)">Chưa có câu hỏi nào.</div>`}
       </div>
-      <form id="supForm" style="display:grid;gap:8px"><div class="input-wrap"><textarea class="textarea" name="q" required placeholder="Nhập câu hỏi riêng của bạn..."></textarea></div><button class="btn-solid" type="submit"><span>Gửi tới Admin</span></button></form>`, "support");
+      <form id="supForm" style="display:grid;gap:8px">
+        ${isGuest() ? `<div class="input-wrap"><input class="input" name="sender" placeholder="Tên hoặc Email/Zalo của bạn (tùy chọn)" value="${esc(tk.user !== "Khách SWNE" ? tk.user : "")}" /></div>` : ""}
+        <div class="input-wrap"><textarea class="textarea" name="q" required placeholder="Nhập câu hỏi riêng của bạn..."></textarea></div>
+        <button class="btn-solid" type="submit"><span>Gửi tới Admin</span></button>
+      </form>`, "support");
     const db = document.getElementById("drawerBody"); wireTypingMorph(db);
-    db.querySelector("#supForm").onsubmit = e => {
-      e.preventDefault(); const q = new FormData(e.target).get("q").trim(); if (!q) return;
-      tk.messages.push({ from: "user", text: q, time: "Vừa xong" }); renderNav(); renderPending();
-      toast("✓ Đã gửi câu hỏi riêng tư tới Admin!"); openSupportDrawer();
+    db.querySelector("#supForm").onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const q = String(fd.get("q") || "").trim();
+      const senderInput = String(fd.get("sender") || "").trim();
+      if (!q) return;
+      if (senderInput) tk.user = senderInput;
+      const msgObj = { id: "sup_" + Date.now(), from: "user", text: q, time: formatNowTime() };
+      tk.messages.push(msgObj);
+      if (sb) {
+        const dbPayload = { room_id: sid, sender_name: tk.user, content: q, media_url: "" };
+        try {
+          const { error } = await sb.from("messages").insert(dbPayload);
+          if (error) noteSbError(error, true);
+        } catch (err) { noteSbError(err, true); }
+        try {
+          if (sbChatChannel) sbChatChannel.send({ type: "broadcast", event: "chat_msg", payload: { ...dbPayload, id: msgObj.id, time: msgObj.time } });
+        } catch {}
+      }
+      renderNav(); renderPending();
+      toast("✓ Đã gửi câu hỏi riêng tư tới Admin!");
+      openSupportDrawer();
     };
   }
   document.getElementById("chatBubbleFab").onclick = () => {
@@ -6652,14 +6702,45 @@
   }
   function renderPending() {
     const m = document.getElementById("pendingMount");
+    if (!isAdminAuth()) {
+      m.innerHTML = `<div class="form-shell" style="padding:28px;text-align:center;color:var(--card-muted)">🔒 Khu vực chỉ dành cho Admin đã đăng nhập.</div>`;
+      return;
+    }
+    const statusBadge = st => {
+      const s = String(st || "pending").toUpperCase();
+      const clr = s === "APPROVED" || s === "CONFIRMED" ? "#22C55E" : s === "REJECTED" ? "#EF4444" : "var(--accent)";
+      return `<span class="status-tag" style="border-color:${clr};color:${clr}">${esc(s)}</span>`;
+    };
     m.innerHTML = `<div class="pending-tabs mh-bar"><div class="mh-pill"></div>
       <button class="filter-btn ${pendingTab==='crew'?'active':''}" data-pt="crew">Apply (${pendingCrew.length})</button>
       <button class="filter-btn ${pendingTab==='booking'?'active':''}" data-pt="booking">Booking (${pendingBookings.length})</button>
       <button class="filter-btn ${pendingTab==='support'?'active':''}" data-pt="support">Hỗ trợ (${supportTickets.length})</button>
       <button class="filter-btn ${pendingTab==='broadcast'?'active':''}" data-pt="broadcast">📢 Broadcast (${notifications.length})</button></div>
-      ${pendingTab==='crew'?pendingCrew.map(p=>`<div class="pending-card"><b>${esc(p.name)}</b><div class="crew-chips">${(p.roles||[]).map(r=>`<span class="crew-chip">${esc(r)}</span>`).join("")}</div><small>${esc(p.contact)} — ${esc(p.note)}</small>${p.link?`<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent)">↗ ${esc(p.link)}</a>`:""}</div>`).join(""):""}
-      ${pendingTab==='booking'?pendingBookings.map(b=>`<div class="pending-card"><b>${esc(b.client)} · ${esc(b.type)}</b><small>${esc(b.brief)}</small></div>`).join(""):""}
-      ${pendingTab==='support'?supportTickets.map(t=>`<div class="pending-card"><b>Ticket riêng: ${esc(t.user)}</b>${t.messages.map(ms=>`<div style="font-size:12.5px;padding:7px 10px;border-radius:10px;background:${ms.from==='admin'?'var(--accent-soft)':'var(--surface-2)'}"><b>${ms.from==='admin'?'RUSH':esc(t.user)}:</b> ${esc(ms.text)}</div>`).join("")}<form class="adm-rep" data-tid="${esc(t.id)}" style="display:flex;gap:8px"><input class="input" name="r" required placeholder="Trả lời riêng cho ${esc(t.user)}..."/><button class="btn-solid"><span>Gửi</span></button></form></div>`).join(""):""}
+      ${pendingTab==='crew'?(pendingCrew.length ? pendingCrew.map(p=>`<div class="pending-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>${esc(p.name)}</b>${statusBadge(p.status)}
+        </div>
+        <div class="crew-chips">${(p.roles||[]).map(r=>`<span class="crew-chip">${esc(r)}</span>`).join("")}</div>
+        <small>${esc(p.contact)} — ${esc(p.note)}</small>
+        ${p.link?`<a href="${esc(p.link)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent)">↗ ${esc(p.link)}</a>`:""}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+          ${p.status !== "approved" ? `<button type="button" class="btn-solid approve-app-btn" data-id="${esc(p.id)}" style="padding:7px 14px;font-size:11px"><span>✓ Duyệt (Member)</span></button>` : ""}
+          ${p.status !== "rejected" ? `<button type="button" class="btn-outline reject-app-btn" data-id="${esc(p.id)}" style="padding:7px 12px;font-size:11px">Từ chối</button>` : ""}
+          <button type="button" class="btn-danger del-app-btn" data-id="${esc(p.id)}">Xóa</button>
+        </div>
+      </div>`).join("") : `<div class="form-shell" style="padding:26px;text-align:center;color:var(--card-muted);font-family:var(--font-mono);font-size:12px">Chưa có đơn Apply nào.</div>`):""}
+      ${pendingTab==='booking'?(pendingBookings.length ? pendingBookings.map(b=>`<div class="pending-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>${esc(b.client)} · ${esc(b.type)}</b>${statusBadge(b.status)}
+        </div>
+        <small style="color:var(--accent);font-family:var(--font-mono)">${esc(b.contact || "")}</small>
+        <small>${esc(b.brief)}</small>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+          ${b.status !== "confirmed" ? `<button type="button" class="btn-solid confirm-bk-btn" data-id="${esc(b.id)}" style="padding:7px 14px;font-size:11px"><span>✓ Xác nhận lịch</span></button>` : ""}
+          <button type="button" class="btn-danger del-bk-btn" data-id="${esc(b.id)}">Xóa</button>
+        </div>
+      </div>`).join("") : `<div class="form-shell" style="padding:26px;text-align:center;color:var(--card-muted);font-family:var(--font-mono);font-size:12px">Chưa có lịch Booking nào.</div>`):""}
+      ${pendingTab==='support'?(supportTickets.length ? supportTickets.map(t=>`<div class="pending-card"><b>Ticket riêng: ${esc(t.user)}</b>${t.messages.map(ms=>`<div style="font-size:12.5px;padding:7px 10px;border-radius:10px;background:${ms.from==='admin'?'var(--accent-soft)':'var(--surface-2)'}"><b>${ms.from==='admin'?'RUSH':esc(t.user)}:</b> ${esc(ms.text)}</div>`).join("")}<form class="adm-rep" data-tid="${esc(t.id)}" style="display:flex;gap:8px"><input class="input" name="r" required placeholder="Trả lời riêng cho ${esc(t.user)}..."/><button class="btn-solid"><span>Gửi</span></button></form></div>`).join("") : `<div class="form-shell" style="padding:26px;text-align:center;color:var(--card-muted);font-family:var(--font-mono);font-size:12px">Chưa có tin nhắn Hỗ trợ nào.</div>`):""}
       ${pendingTab==='broadcast'?`<form class="form-shell" id="pendingBroadcastForm"><div class="form-inner" style="display:grid;gap:12px">
         <div style="font-family:var(--font-mono);font-size:10px;color:var(--accent);letter-spacing:.1em">ADMIN BROADCAST · GỬI THÔNG BÁO TOÀN HỆ THỐNG</div>
         <div class="form-grid">
@@ -6673,7 +6754,65 @@
     wireTypingMorph(m);
     if (typeof window.__swneSyncMH === "function") window.__swneSyncMH(m.querySelector(".pending-tabs"));
     m.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { pendingTab = b.dataset.pt; renderPending(); });
-    m.querySelectorAll(".adm-rep").forEach(f => f.onsubmit = e => { e.preventDefault(); const tk = supportTickets.find(x=>x.id===f.dataset.tid); tk.messages.push({from:"admin",text:new FormData(f).get("r"),time:formatNowTime()}); renderPending(); toast("✓ Đã trả lời riêng cho "+tk.user); });
+    m.querySelectorAll(".approve-app-btn").forEach(b => b.onclick = async () => {
+      const app = pendingCrew.find(x => String(x.id) === b.dataset.id); if (!app) return;
+      app.status = "approved";
+      if (sb && isUuid(app.id)) {
+        const { error } = await sb.from("applications").update({ status: "approved" }).eq("id", app.id);
+        if (error) { noteSbError(error, false); return; }
+      }
+      persistApplyQueue(); renderPending();
+      toast(`✓ Đã duyệt ${app.name} → Thành viên (approved)!`);
+    });
+    m.querySelectorAll(".reject-app-btn").forEach(b => b.onclick = async () => {
+      const app = pendingCrew.find(x => String(x.id) === b.dataset.id); if (!app) return;
+      app.status = "rejected";
+      if (sb && isUuid(app.id)) {
+        const { error } = await sb.from("applications").update({ status: "rejected" }).eq("id", app.id);
+        if (error) { noteSbError(error, false); return; }
+      }
+      persistApplyQueue(); renderPending();
+      toast(`Đã từ chối đơn của ${app.name}.`);
+    });
+    m.querySelectorAll(".del-app-btn").forEach(b => b.onclick = async () => {
+      const id = b.dataset.id;
+      if (sb && isUuid(id)) await sb.from("applications").delete().eq("id", id);
+      pendingCrew = pendingCrew.filter(x => String(x.id) !== id);
+      persistApplyQueue(); renderNav(); renderPending();
+      toast("✓ Đã xóa đơn Apply.");
+    });
+    m.querySelectorAll(".confirm-bk-btn").forEach(b => b.onclick = async () => {
+      const bk = pendingBookings.find(x => String(x.id) === b.dataset.id); if (!bk) return;
+      bk.status = "confirmed";
+      if (sb && isUuid(bk.id)) {
+        const { error } = await sb.from("bookings").update({ status: "confirmed" }).eq("id", bk.id);
+        if (error) { noteSbError(error, false); return; }
+      }
+      persistBookingQueue(); renderPending();
+      toast(`✓ Đã xác nhận Booking của ${bk.client}!`);
+    });
+    m.querySelectorAll(".del-bk-btn").forEach(b => b.onclick = async () => {
+      const id = b.dataset.id;
+      if (sb && isUuid(id)) await sb.from("bookings").delete().eq("id", id);
+      pendingBookings = pendingBookings.filter(x => String(x.id) !== id);
+      persistBookingQueue(); renderNav(); renderPending();
+      toast("✓ Đã xóa lịch Booking.");
+    });
+    m.querySelectorAll(".adm-rep").forEach(f => f.onsubmit = async e => {
+      e.preventDefault();
+      const tk = supportTickets.find(x => x.id === f.dataset.tid);
+      const reply = String(new FormData(f).get("r") || "").trim();
+      if (!tk || !reply) return;
+      const msgObj = { id: "sup_adm_" + Date.now(), from: "admin", text: reply, time: formatNowTime() };
+      tk.messages.push(msgObj);
+      if (sb) {
+        const dbPayload = { room_id: tk.id, sender_name: "RUSH (Admin)", content: reply, media_url: "" };
+        try { await sb.from("messages").insert(dbPayload); } catch {}
+        try { if (sbChatChannel) sbChatChannel.send({ type: "broadcast", event: "chat_msg", payload: { ...dbPayload, id: msgObj.id, time: msgObj.time } }); } catch {}
+      }
+      renderPending();
+      toast("✓ Đã trả lời riêng cho " + tk.user);
+    });
     const pbf = m.querySelector("#pendingBroadcastForm");
     if (pbf) pbf.onsubmit = e => {
       e.preventDefault();
@@ -6787,6 +6926,7 @@
       <div class="set-block"><h4>Phông chữ</h4><div class="multi-chips">${[["sans","Sans"],["serif","Serif"],["mono","Mono"],["display","Display"]].map(([k,l])=>`<button class="chip ${cf===k?'selected':''}" data-f="${k}">${l}</button>`).join("")}</div></div>
       <div class="set-block pin-divider"><h4>Thông báo Web / Windows</h4><button type="button" class="${permOn ? "btn-outline" : "btn-solid"}" id="settingsWebNotifBtn" style="width:100%;justify-content:center"><span>${permOn ? "✓ Đang bật — Bấm để tắt" : "Bật nhận thông báo"}</span></button></div>
       <div class="set-block"><h4>Âm gõ phím cơ (Web Audio Thock)</h4><button type="button" class="${typeSfxEnabled ? "btn-solid" : "btn-outline"}" id="settingsTypeSfxBtn" style="width:100%;justify-content:center"><span>${typeSfxEnabled ? "✓ Đang bật âm gõ phím nhẹ" : "○ Đang tắt — Bấm để bật"}</span></button></div>
+      <div class="set-block"><h4>Hiệu ứng mở đầu 3D</h4><button type="button" class="btn-outline" id="settingsReplayBtn" style="width:100%;justify-content:center"><span>↻ Xem lại Preloader 35mm</span></button></div>
       ${loggedIn ? `<div class="set-block pin-divider"><h4>Avatar tài khoản</h4>${buildAvatarEditorHTML("set")}</div>` : ""}
       ${adminBroadcastBlock}
       ${authBlock}`, "settings");
@@ -6803,6 +6943,8 @@
       toast(typeSfxEnabled ? "✓ Đã bật âm gõ phím cơ êm (Web Audio)." : "Đã tắt âm gõ phím cơ.");
       renderSettingsDrawer();
     };
+    const srp = db.querySelector("#settingsReplayBtn");
+    if (srp) srp.onclick = () => { closeDrawer(); runLoader(); };
     const wnb = db.querySelector("#settingsWebNotifBtn");
     if (wnb) wnb.onclick = async () => { await toggleBrowserNotifOptIn(!permOn); renderSettingsDrawer(); };
     if (loggedIn) wireAvatarEditor(db, "set", () => renderSettingsDrawer());
@@ -6837,10 +6979,10 @@
         }
         sbSession = data.session;
         err.classList.remove("show");
-        if (email === ADMIN_EMAIL.toLowerCase()) {
+        if (isAdminAuth()) {
           setAuth("admin");
           toast(`✓ Đăng nhập Admin Supabase thành công (${email})!`);
-          sbLoadAdminInbox();
+          await sbLoadAdminInbox();
           syncProjectsFromSupabase().then(() => { renderWork(); renderProds(); });
         } else {
           setAuth("member");
@@ -6893,13 +7035,18 @@
              <button type="button" class="btn-danger" id="accountLogoutBtn">Đăng xuất</button>
            </div>
          </div>`
-      : `<div class="set-block"><h4>Đăng nhập thành viên SWNE</h4>
+      : `<div class="set-block"><h4>Tài khoản SWNE (Supabase Auth)</h4>
+           <div class="mode-switch" style="margin-bottom:12px">
+             <button type="button" class="filter-btn active" id="accTabLogin">Đăng nhập</button>
+             <button type="button" class="filter-btn" id="accTabSignup">Đăng ký Thành viên</button>
+           </div>
            <form id="accountLoginForm" style="display:grid;gap:12px">
+             <div class="field" id="accNameField" style="display:none"><label>Họ tên thành viên * <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="text" id="loginNameInp" placeholder="VD: Minh Khôi" autocomplete="name" /></div></div>
              <div class="field"><label>Email / Tài khoản <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="email" id="loginEmailInp" required placeholder="email@swne.vn" autocomplete="username" /></div></div>
-             <div class="field"><label>Mật khẩu <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="password" id="loginPassInp" required placeholder="••••••" autocomplete="current-password" /></div></div>
+             <div class="field"><label>Mật khẩu <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="password" id="loginPassInp" required placeholder="Tối thiểu 6 ký tự" autocomplete="current-password" /></div></div>
              <div class="auth-err" id="loginErrBox"></div>
              <div style="display:flex;gap:8px;flex-wrap:wrap">
-               <button type="submit" class="btn-solid" style="flex:1;justify-content:center"><span>Đăng nhập</span></button>
+               <button type="submit" class="btn-solid" style="flex:1;justify-content:center"><span id="accSubmitLbl">Đăng nhập</span></button>
                <button type="button" class="btn-outline" id="goApplyFromAccount">Apply</button>
              </div>
            </form>
@@ -6953,17 +7100,50 @@
     if (jp) jp.onclick = () => { closeDrawer(); go("pending"); };
     const ga = db.querySelector("#goApplyFromAccount");
     if (ga) ga.onclick = () => { closeDrawer(); go("apply"); };
+    let authMode = "login";
+    const tabL = db.querySelector("#accTabLogin"), tabS = db.querySelector("#accTabSignup"), nameWrap = db.querySelector("#accNameField"), nameInp = db.querySelector("#loginNameInp"), subLbl = db.querySelector("#accSubmitLbl");
+    if (tabL && tabS) {
+      const setMode = m => {
+        authMode = m;
+        tabL.classList.toggle("active", m === "login");
+        tabS.classList.toggle("active", m === "signup");
+        if (nameWrap) nameWrap.style.display = m === "signup" ? "flex" : "none";
+        if (nameInp) nameInp.required = m === "signup";
+        if (subLbl) subLbl.textContent = m === "signup" ? "Tạo tài khoản Thành viên" : "Đăng nhập";
+      };
+      tabL.onclick = () => setMode("login");
+      tabS.onclick = () => setMode("signup");
+    }
     const lf = db.querySelector("#accountLoginForm");
     if (lf) lf.onsubmit = async e => {
       e.preventDefault();
       const email = db.querySelector("#loginEmailInp").value.trim().toLowerCase();
       const pass = db.querySelector("#loginPassInp").value;
+      const fullName = (nameInp?.value || "").trim();
       const err = db.querySelector("#loginErrBox");
       if (!sb) {
         err.textContent = "Chưa tải được Supabase SDK.";
         err.classList.add("show"); return;
       }
       try {
+        if (authMode === "signup") {
+          if (email === ADMIN_EMAIL.toLowerCase()) {
+            err.textContent = "Email này thuộc tài khoản Admin — hãy chuyển sang tab Đăng nhập.";
+            err.classList.add("show"); return;
+          }
+          const { data, error } = await sb.auth.signUp({ email, password: pass, options: { data: { full_name: fullName || email.split("@")[0] } } });
+          if (error) { err.textContent = error.message || "Không thể đăng ký."; err.classList.add("show"); return; }
+          err.classList.remove("show");
+          if (data?.session) {
+            sbSession = data.session;
+            setAuth("member");
+            toast(`✓ Đã kích hoạt tài khoản Thành viên (${email})!`);
+            renderAccountDrawer();
+          } else {
+            toast("✓ Đã tạo tài khoản! Vui lòng xác nhận email rồi đăng nhập.");
+          }
+          return;
+        }
         const { data, error } = await sb.auth.signInWithPassword({ email, password: pass });
         if (error) {
           err.textContent = error.message || "Sai email hoặc mật khẩu Supabase.";
@@ -6971,14 +7151,14 @@
         }
         sbSession = data.session;
         err.classList.remove("show");
-        if (email === ADMIN_EMAIL.toLowerCase()) {
+        if (isAdminAuth()) {
           setAuth("admin");
           toast(`✓ Đăng nhập Admin thành công (${email})!`);
-          sbLoadAdminInbox();
+          await sbLoadAdminInbox();
           syncProjectsFromSupabase().then(() => { renderWork(); renderProds(); });
         } else {
           setAuth("member");
-          toast(`✓ Đăng nhập thành công (${email}).`);
+          toast(`✓ Đăng nhập Thành viên thành công (${email}).`);
         }
         renderAccountDrawer();
       } catch (ex) {
@@ -6992,14 +7172,19 @@
   document.getElementById("openAccountBtn").onclick = renderAccountDrawer;
 
   function setAuth(r) {
-    authRole = r;
-    if (r === "admin") {
+    if (r === "admin" && isAdminAuth()) {
+      authRole = "admin";
       const p = getMemberProfile("admin");
-      Object.assign(ME, { id: "admin", name: "RUSH", initials: "R", role: p.role, email: "admin@swne.vn", avatar: p.avatarUrl || savedAvatars.admin || "" });
-    } else if (r === "member") {
+      Object.assign(ME, { id: "admin", name: "RUSH", initials: "R", role: p.role, email: sbSession.user.email, avatar: p.avatarUrl || savedAvatars.admin || "" });
+    } else if (r === "member" && isMemberAuth()) {
+      authRole = "member";
+      const uEmail = sbSession.user.email || "";
+      const rawName = sbSession.user.user_metadata?.full_name || uEmail.split("@")[0] || "Thành viên";
+      const initials = rawName.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "MB";
       const p = getMemberProfile("me");
-      Object.assign(ME, { id: "me", name: "Minh Khôi", initials: "MK", role: p.role, email: "member@swne.vn", avatar: p.avatarUrl || savedAvatars.me || "" });
+      Object.assign(ME, { id: "me", name: rawName, initials, role: p.role, email: uEmail, avatar: p.avatarUrl || savedAvatars.me || "" });
     } else {
+      authRole = "guest";
       Object.assign(ME, { id: "", name: "", initials: "", role: "", email: "", avatar: "" });
       document.getElementById("chatPopup").classList.remove("open");
       document.getElementById("dmPopup").classList.remove("open");
@@ -7007,11 +7192,10 @@
       stopVoicePlayback();
       if (isRecording || mediaRec) { try { mediaRec?.stop(); } catch {} mediaRec = null; cleanupRecorder(); }
     }
-    document.querySelectorAll("[data-set-auth]").forEach(b => b.classList.toggle("active", b.dataset.setAuth === r));
     syncHeaderAccount(); renderNav(); renderWork(); renderProds(); renderMembers(); renderFeed(); renderPending();
     loadDmForCurrentAccount().then(() => { if (activeDmPeerId) renderDmPopup(); });
     if (!isGuest() && currentView === "apply") go("productions");
-    if (r !== "admin" && currentView === "pending") go("home");
+    if (!isAdminAuth() && currentView === "pending") go("home");
     requestAnimationFrame(updateProgressAndSpy);
   }
   if (realtimeChannel) {
@@ -7045,26 +7229,8 @@
       }
     };
   }
-  const IS_DEMO_BAR = new URLSearchParams(location.search).get("demo") === "1";
-  if (IS_DEMO_BAR) {
-    const mb = document.getElementById("mockupBar");
-    if (mb) mb.style.display = "flex";
-  }
-  document.querySelectorAll("[data-set-auth]").forEach(b => b.onclick = () => {
-    const targetRole = b.dataset.setAuth;
-    if (!IS_DEMO_BAR && targetRole !== "guest") {
-      renderAccountDrawer();
-      return;
-    }
-    if (targetRole === "admin" && !(sbSession?.user?.email && sbSession.user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())) {
-      toast(`Vui lòng đăng nhập tài khoản Admin (${ADMIN_EMAIL}) bằng Email & Mật khẩu.`);
-      renderAccountDrawer();
-      return;
-    }
-    setAuth(targetRole);
-  });
-  document.getElementById("testRetroBtn").onclick = () => { applySiteStyle(document.documentElement.dataset.style === "retro" ? "editorial" : "retro"); toast(document.documentElement.dataset.style === "retro" ? "✓ Bật chế độ Retro CRT OS!" : "Đã quay về Editorial."); };
-  document.getElementById("testBrutalBtn").onclick = () => { applySiteStyle(document.documentElement.dataset.style === "brutal" ? "editorial" : "brutal"); toast(document.documentElement.dataset.style === "brutal" ? "✨ BUNG LỤA REMASTER ACTIVATED!" : "Đã quay về Editorial."); };
+  window.addEventListener("offline", () => document.getElementById("offlineScreen").classList.add("is-visible"));
+  window.addEventListener("online", () => document.getElementById("offlineScreen").classList.remove("is-visible"));
   document.getElementById("themeFab").onclick = () => {
     const btn = document.getElementById("themeFab");
     btn.classList.add("is-turning");
@@ -7073,7 +7239,6 @@
     swapBlur(document.getElementById("themeTxt"), n === "dark" ? "Dark" : "Light");
     setTimeout(() => btn.classList.remove("is-turning"), 320);
   };
-  document.getElementById("toggleOffline").onclick = () => document.getElementById("offlineScreen").classList.toggle("is-visible");
   document.getElementById("retryOnline").onclick = () => navigator.onLine ? document.getElementById("offlineScreen").classList.remove("is-visible") : toast("Vẫn mất mạng...");
   document.getElementById("notifBtn").onclick = renderNotifDrawer;
 
@@ -7446,14 +7611,13 @@
       try {
         const { data } = await sb.auth.getSession();
         sbSession = data?.session || null;
-        if (sbSession?.user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
-          authRole = "admin";
-          const p = getMemberProfile("admin");
-          Object.assign(ME, { id: "admin", name: "RUSH", initials: "R", role: p.role, email: sbSession.user.email, avatar: p.avatarUrl || savedAvatars.admin || "" });
-        }
+        if (isAdminAuth()) setAuth("admin");
+        else if (isMemberAuth()) setAuth("member");
         sb.auth.onAuthStateChange((_ev, sess) => {
           sbSession = sess || null;
-          if (!sess && authRole === "admin") setAuth("guest");
+          if (!sess) setAuth("guest");
+          else if (isAdminAuth()) setAuth("admin");
+          else if (isMemberAuth()) setAuth("member");
         });
       } catch (err) { noteSbError(err, true); }
       initSupabaseRealtime();
