@@ -6746,7 +6746,7 @@
          </div>`
       : `<div class="set-block pin-divider"><h4>Đăng nhập Admin (Supabase Auth)</h4>
            <form id="settingsSupabaseLoginForm" style="display:grid;gap:8px">
-             <div class="input-wrap"><input class="input" type="email" id="settingsEmailInp" required placeholder="${ADMIN_EMAIL}" autocomplete="username" /></div>
+             <div class="input-wrap"><input class="input" type="email" id="settingsEmailInp" required placeholder="email@swne.vn" autocomplete="username" /></div>
              <div class="input-wrap"><input class="input" type="password" id="settingsPassInp" required placeholder="Mật khẩu Admin" autocomplete="current-password" /></div>
              <div class="auth-err" id="pinErrBox"></div>
              <button type="submit" class="btn-solid" style="justify-content:center"><span id="pinSubmitLbl" class="morph-text">Đăng nhập Admin</span></button>
@@ -6883,18 +6883,12 @@
          </div>`
       : `<div class="set-block"><h4>Đăng nhập thành viên SWNE</h4>
            <form id="accountLoginForm" style="display:grid;gap:12px">
-             <div class="field"><label>Email / Tài khoản <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="email" id="loginEmailInp" required placeholder="member@swne.vn" autocomplete="username" /></div></div>
+             <div class="field"><label>Email / Tài khoản <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="email" id="loginEmailInp" required placeholder="email@swne.vn" autocomplete="username" /></div></div>
              <div class="field"><label>Mật khẩu <span class="typing-sq"></span></label><div class="input-wrap"><input class="input" type="password" id="loginPassInp" required placeholder="••••••" autocomplete="current-password" /></div></div>
              <div class="auth-err" id="loginErrBox"></div>
              <div style="display:flex;gap:8px;flex-wrap:wrap">
                <button type="submit" class="btn-solid" style="flex:1;justify-content:center"><span>Đăng nhập</span></button>
                <button type="button" class="btn-outline" id="goApplyFromAccount">Apply</button>
-             </div>
-             <div class="demo-hint">
-               <span>Xác thực bảo mật qua <b>Supabase Auth</b> (Admin: <b>${ADMIN_EMAIL}</b>):</span>
-               <div class="demo-hint-links">
-                 <button type="button" class="mk-btn" style="color:var(--card-ink);border-color:var(--line-strong)" id="fillAdminBtn">Điền Email Admin</button>
-               </div>
              </div>
            </form>
          </div>`;
@@ -6947,10 +6941,6 @@
     if (jp) jp.onclick = () => { closeDrawer(); go("pending"); };
     const ga = db.querySelector("#goApplyFromAccount");
     if (ga) ga.onclick = () => { closeDrawer(); go("apply"); };
-    const fm = db.querySelector("#fillMemberBtn");
-    if (fm) fm.onclick = () => { db.querySelector("#loginEmailInp").value = "member@swne.vn"; db.querySelector("#loginPassInp").value = ""; };
-    const fa = db.querySelector("#fillAdminBtn");
-    if (fa) fa.onclick = () => { db.querySelector("#loginEmailInp").value = ADMIN_EMAIL; db.querySelector("#loginPassInp").focus(); };
     const lf = db.querySelector("#accountLoginForm");
     if (lf) lf.onsubmit = async e => {
       e.preventDefault();
